@@ -1,10 +1,25 @@
 from array import array
 from contextlib import closing
 from math import sin, tau
+from unittest.mock import Mock
 
 import pytest
 
 from frnclient.codec import Decoder, Encoder
+
+
+@pytest.mark.parametrize(
+    ("results", "flags"),
+    [([512, 8], [0, 4]), ([8], [0])],
+)
+def test_buffered_conversion_retries_only_unsupported_streams(monkeypatch, results, flags):
+    api = Mock()
+    api.acmStreamOpen.side_effect = results
+    monkeypatch.setattr("frnclient.codec.ct.WinDLL", Mock(return_value=api))
+    with pytest.raises(OSError, match="ACM 8"):
+        Encoder()
+    assert [call.args[-1] for call in api.acmStreamOpen.call_args_list] == flags
+    api.acmStreamPrepareHeader.assert_not_called()
 
 
 def test_wav49_audio_packets_round_trip_with_two_separate_streams():

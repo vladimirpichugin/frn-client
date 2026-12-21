@@ -7,6 +7,7 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 
 from .controls import combo
+from .settings import format_address
 from .style import ACCENT, BOLD, FONT, INK, MUTED, NAVY, RX, TX, card
 
 _STATUS = ("Доступен", "Только слушаю", "Отсутствую")
@@ -105,7 +106,7 @@ class Air(ttk.Frame):
 
     def endpoint(self):
         value = self.controller.settings
-        return f"{value.host}:{value.port}"
+        return format_address(value.host, value.port)
 
     def _connection(self):
         frame = card(self, row=0)

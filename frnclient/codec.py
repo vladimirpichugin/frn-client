@@ -11,6 +11,8 @@ GSM_BYTES = 5 * 65
 # WAVEFORMATEX and GSM610WAVEFORMAT from mmreg.h. One WAV49 block holds 40 ms.
 PCM_FORMAT = struct.pack("<HHIIHHH", 1, 1, RATE, RATE * 2, 2, 16, 0)
 _GSM_FORMAT = struct.pack("<HHIIHHHH", 0x31, 1, RATE, 1625, 65, 0, 2, 320)
+_ACMERR_NOTPOSSIBLE = 512
+_ACM_STREAMOPENF_NONREALTIME = 0x04
 _START = 0x10
 _BLOCKALIGN = 0x04
 
@@ -56,7 +58,12 @@ class _Stream:
             dst_length=len(self._dst),
         )
         self._handle = wt.HANDLE()
-        _check(self._api.acmStreamOpen(ct.byref(self._handle), None, src, dst, None, 0, 0, 0))
+        args = (ct.byref(self._handle), None, src, dst, None, 0, 0)
+        result = self._api.acmStreamOpen(*args, 0)
+        if result == _ACMERR_NOTPOSSIBLE:
+            # Some GSM drivers only accept buffered conversion. WinMM handles our timing.
+            result = self._api.acmStreamOpen(*args, _ACM_STREAMOPENF_NONREALTIME)
+        _check(result)
         result = self._api.acmStreamPrepareHeader(self._handle, ct.byref(self._header), 0)
         if result:
             self._api.acmStreamClose(self._handle, 0)

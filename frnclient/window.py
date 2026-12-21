@@ -12,6 +12,7 @@ from . import __version__
 from .air import Air
 from .controls import Preferences
 from .dpi import available_size, layout_metrics, window_dimensions, window_dpi
+from .settings import format_address
 from .style import ACCENT, BOLD, FONT, INK, LOG, NAVY, card, configure, icon_image
 
 _APP = "FRN Client"
@@ -285,7 +286,7 @@ class Window:
         host, port = self._active[:2] if net else (config.host, config.port)
         return messagebox.askyesno(
             "Подключить радиошлюз?",
-            f"Сервер {host}:{port}, сеть «{net or config.net}»\n"
+            f"Сервер {format_address(host, port)}, сеть «{net or config.net}»\n"
             f"Канал {config.band}\n"
             f"Вход RX  {config.input_device}\n"
             f"Выход TX  {config.output_device}\n\n"

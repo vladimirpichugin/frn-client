@@ -4,7 +4,7 @@ import tkinter as tk
 from ipaddress import ip_address
 from tkinter import ttk
 
-from .settings import endpoint
+from .settings import endpoint, format_address, parse_address
 from .style import ACCENT, BACKGROUND, MUTED, card
 
 _ENCODINGS = {"utf-8": "UTF-8", "cp1251": "Windows-1251", "latin-1": "Latin-1"}
@@ -18,7 +18,7 @@ def combo(parent, **kwargs):
 
 
 def _server(item):
-    return f"{item['host']}:{item['port']}  /  {item['net']}"
+    return f"{format_address(item['host'], item['port'])}  /  {item['net']}"
 
 
 class Directory(tk.Toplevel):
@@ -170,6 +170,10 @@ class Preferences:
         heading.grid(row=0, column=0, sticky="ew")
         ttk.Label(heading, text="Сервер FRN", style="Heading.TLabel").pack(side="left")
         ttk.Button(heading, text="Каталог серверов", command=self._directory).pack(side="right")
+        self.paste = ttk.Button(
+            heading, text="Вставить адрес", command=lambda: self.ui.request(self._paste_address)
+        )
+        self.paste.pack(side="right", padx=(0, 8))
         self._field_row(
             server, 1, (("host", "Адрес", 5), ("port", "Порт", 2), ("net", "Начальная сеть", 4))
         )
@@ -277,6 +281,16 @@ class Preferences:
         for key in ("host", "port", "net"):
             if self.fields[key].get() != str(item[key]):
                 self.fields[key].set(item[key])
+
+    def _paste_address(self):
+        try:
+            text = self.ui.root.clipboard_get()
+        except tk.TclError:
+            raise ValueError("Скопируйте адрес сервера в буфер обмена.") from None
+        item = parse_address(text, self.fields["net"].get())
+        self.choose(item)
+        self._refresh_favorites(self.favorites.index(item) if item in self.favorites else -1)
+        self.ui._show("Адрес вставлен")
 
     def _refresh_favorites(self, index=-1):
         self.favorite.configure(values=[_server(item) for item in self.favorites])

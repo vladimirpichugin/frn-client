@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -33,6 +34,24 @@ def endpoint(host: str, port: int, net: str) -> None:
         raise ValueError("Укажите номер порта от 1 до 65535.")
     if not clean(net, "Сеть", 64).strip():
         raise ValueError("Укажите сеть.")
+
+
+def format_address(host: str, port: int | str) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def parse_address(text: str, current_net: str) -> dict:
+    """Parse a copied server address before changing any connection fields."""
+    address, separator, room = text.strip().partition("/")
+    match = re.fullmatch(r"(?:\[([^\[\]]+)\]|([^:\[\]]+)):([0-9]{1,5})", address.rstrip(" "))
+    if not match or (match[1] and ":" not in match[1]):
+        raise ValueError("Скопируйте адрес с портом, например 127.0.0.1:10024 / Echo.")
+    ipv6, hostname, number = match.groups()
+    host = ipv6 or hostname
+    port = int(number)
+    net = room.strip(" ") if separator else current_net
+    endpoint(host, port, net)
+    return dict(host=host, port=port, net=net)
 
 
 @dataclass

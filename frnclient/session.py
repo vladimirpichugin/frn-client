@@ -7,6 +7,7 @@ from time import monotonic
 
 from . import protocol as wire
 from .radio import RX, Radio
+from .settings import format_address
 
 _NOTICES = {
     "TX unavailable": "Передача сейчас недоступна.",
@@ -92,9 +93,8 @@ class Session:
                 self.event("state", "connected")
                 self.event("session", info)
                 self.event("status", self.status)
-                self.event(
-                    "log", f"Подключено к {config.host}:{config.port}, сеть «{info['net']}»."
-                )
+                address = format_address(config.host, config.port)
+                self.event("log", f"Подключено к {address}, сеть «{info['net']}».")
                 await self._receive(reader)
             finally:
                 radio, self.radio = self.radio, None

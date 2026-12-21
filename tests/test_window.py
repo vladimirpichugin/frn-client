@@ -1,11 +1,12 @@
 """Tk interaction tests with a simulated FRN server. No audio devices or network."""
 
+import tkinter as tk
 from unittest.mock import Mock, call
 
 import pytest
 
 from frnclient import __version__
-from frnclient.settings import Settings
+from frnclient.settings import Settings, parse_address
 from frnclient.window import Window
 
 
@@ -88,6 +89,73 @@ def test_inline_password_does_not_follow_endpoint_or_auth_changes(ui):
     ui.on_event("error", "test-only")
     assert "test-only" not in ui.log.get("1.0", "end")
     assert "test-only" not in ui.notice.cget("text")
+
+
+def test_paste_address_reuses_connection_form_without_connecting(ui, monkeypatch):
+    p = ui.prefs
+    p.add()
+    p.fields["host"].set("previous.invalid")
+    p.dynamic.set(True)
+    p.fields["password"].set("test-only")
+    p.fields["callsign"].set("Оператор")
+    monkeypatch.setattr(ui.root, "clipboard_get", lambda: "  [::1]:10025 / Сеть / Центр\r\n")
+    p.paste.invoke()
+    assert ui._form_endpoint() == ("::1", "10025", "Сеть / Центр")
+    assert not p.fields["password"].get() and not p.dynamic.get()
+    assert p.fields["callsign"].get() == "Оператор"
+    assert not p.favorite.get() and p.remove.instate(["disabled"])
+    ui.controller.connect.assert_not_called()
+    ui.controller.save.assert_not_called()
+    p.add()
+    assert p.favorite.get() == "[::1]:10025  /  Сеть / Центр"
+    ui.save.invoke()
+    assert ui.air.server.cget("text") == "[::1]:10025"
+
+
+def test_paste_without_network_keeps_current_room_and_room_change_keeps_password(ui, monkeypatch):
+    copied = Mock(side_effect=["frn.invalid:10024", "frn.invalid:10024 / Echo"])
+    monkeypatch.setattr(ui.root, "clipboard_get", copied)
+    ui.prefs.paste.invoke()
+    assert ui._form_endpoint() == ("frn.invalid", "10024", "Test")
+    ui.prefs.fields["password"].set("test-only")
+    ui.prefs.paste.invoke()
+    assert ui._form_endpoint() == ("frn.invalid", "10024", "Echo")
+    assert ui.prefs.fields["password"].get() == "test-only"
+    ui.controller.connect.assert_not_called()
+
+
+def test_invalid_or_empty_clipboard_preserves_all_fields_and_hides_input(ui, monkeypatch):
+    ui.prefs.fields["password"].set("test-only")
+    copied = Mock(side_effect=["private@host:10024 / Test", tk.TclError("private")])
+    monkeypatch.setattr(ui.root, "clipboard_get", copied)
+    for _ in range(2):
+        ui.prefs.paste.invoke()
+        assert ui._form_endpoint() == ("127.0.0.1", "10024", "Test")
+        assert ui.prefs.fields["password"].get() == "test-only"
+        assert ui.notice.cget("text") and "private" not in ui.notice.cget("text")
+        assert "private" not in ui.log.get("1.0", "end")
+    ui.controller.connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "localhost",
+        "host:0",
+        "host:65536",
+        "host:10024 / ",
+        "host:10024 / test\nanother:10023",
+        "host:10024 / " + "x" * 65,
+        "::1:10024",
+        "[invalid]:10024",
+        "[::1:10024",
+        "https://host:10024",
+    ],
+)
+def test_invalid_pasted_address(text):
+    with pytest.raises(ValueError):
+        parse_address(text, "Test")
 
 
 def test_favorites_do_not_store_account_or_auto_connect(ui):
