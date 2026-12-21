@@ -1,6 +1,10 @@
 # FRN Client
 
+**Русский** · [English](README.en.md)
+
 В FRN Client для Windows можно слушать сеть Free Radio Network, говорить по кнопке PTT или с голосовым управлением VOX, видеть активную станцию и писать в общий или личный чат.
+
+*A Free Radio Network (FRN) client for Windows with push-to-talk (PTT), voice activation (VOX), text chat and radio gateway support.*
 
 [Быстрый старт](#быстрый-старт) · [Подключение](#подключение) · [Эфир](#работа-в-эфире) · [Радиошлюз](#звук-и-радиошлюз) · [Диагностика](#диагностика) · [Сборка](#разработка-и-проверка)
 
