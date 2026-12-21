@@ -33,6 +33,20 @@ def icon_image(size=64):
     return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
+def eye_image(size, visible):
+    """Draw a crisp eye at any scale, even without a symbol font."""
+    image = Image.new("RGBA", (96, 96))
+    draw = ImageDraw.Draw(image)
+    color = ACCENT if visible else MUTED
+    draw.arc((0, 20, 96, 130), 208, 332, fill=color, width=7)
+    draw.arc((0, -34, 96, 76), 28, 152, fill=color, width=7)
+    draw.ellipse((34, 34, 62, 62), fill=color)
+    if visible:
+        draw.line((16, 8, 86, 78), fill="white", width=13)
+        draw.line((12, 12, 82, 82), fill=color, width=7)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
 def _photo(root, image):
     photo = ImageTk.PhotoImage(image, master=root)
     # Ttk's image elements live as long as the interpreter, including across windows.
@@ -205,6 +219,7 @@ def configure(root, factor=1.0):
     )
     style.map("TButton", background=[], foreground=[("disabled", "#8192a3")])
     style.configure("Header.TButton", background=BACKGROUND)
+    style.configure("Eye.TButton", padding=(px(8), px(7)))
     style.configure("Primary.TButton", foreground="white", background=BACKGROUND)
     style.map("Primary.TButton", foreground=[("disabled", "#8192a3")])
     for name in ("Nav.TButton", "About.TMenubutton"):

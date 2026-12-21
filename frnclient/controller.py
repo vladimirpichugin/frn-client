@@ -3,12 +3,12 @@
 import asyncio
 import logging
 from collections import deque
-from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
 
 from . import protocol as wire
+from .catalog import DirectoryTimings, endpoint_key
 from .session import Session
 from .settings import Settings, clean, endpoint
 
@@ -41,8 +41,10 @@ class Controller:
         self._ready = Event()
         self._closed = False
         self._task = self._lookup = self._account = self._session = None
+        self._timings = DirectoryTimings()
+        self._measure = None
+        self._latencies = deque()
         self._active_encoding = "utf-8"
-        self._endpoint = None
         self._thread = Thread(target=self._worker, name="FRN network", daemon=True)
         self._thread.start()
         self._ready.wait()
@@ -55,7 +57,9 @@ class Controller:
         self._stop = asyncio.Event()
         self._ready.set()
         await self._stop.wait()
-        pending = [task for task in (self._task, self._lookup, self._account) if task]
+        pending = [
+            task for task in (self._task, self._lookup, self._account, self._measure) if task
+        ]
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -72,10 +76,22 @@ class Controller:
     def poll(self):
         for _ in range(len(self._events)):
             yield self._events.popleft()
+        # Coalesce results once per Tk tick without crowding out audio/session events.
+        queue = self._latencies
+        batch = {}
+        while queue and queue[0] is not None:
+            key, delay = queue.popleft()
+            batch[key] = delay
+        if batch:
+            yield "latency", batch
+        if queue is self._latencies and queue and queue[0] is None:
+            queue.popleft()
+            yield "latency", {}
 
-    def save(self):
+    def save(self, *, update_audio=True):
         self.settings.save(self.path)
-        self._post(self._update, deepcopy(self.settings))
+        if update_audio:
+            self._post(self._update, Settings(**self.settings.connection()))
 
     def _update(self, values):
         if self._session:
@@ -91,6 +107,7 @@ class Controller:
         return devices()
 
     def directory(self):
+        self.cancel_measure()
         self._post(self._lookup_start, self.settings.encoding)
 
     def _lookup_start(self, encoding):
@@ -99,10 +116,45 @@ class Controller:
 
     async def _directory(self, encoding):
         try:
-            self._event("directory", await wire.directory(encoding))
+            rows = await wire.directory(encoding)
         except (OSError, ValueError, wire.ProtocolError, asyncio.IncompleteReadError) as exc:
-            self._event("directory", [])
+            # Keep the last successful list visible and eligible for a retry.
             self._event("error", "Каталог FRN. " + _reason(exc))
+        else:
+            self._timings.load(rows)
+            self._event("directory", rows)
+
+    def measure_directory(self, rows):
+        self.cancel_measure()
+        keys = tuple(dict.fromkeys(endpoint_key(row) for row in rows))
+        self._post(self._start_measure, keys, self._latencies)
+
+    def cancel_measure(self):
+        # A previous dialog can still have pending network callbacks or unconsumed results.
+        self._latencies = deque()
+        self._post(self._cancel_measure)
+
+    def _cancel_measure(self):
+        if self._measure:
+            self._measure.cancel()
+            self._measure = None
+
+    def _start_measure(self, keys, queue):
+        if queue is not self._latencies:
+            return
+        if self._lookup and not self._lookup.done():
+            queue.append(None)
+            return
+        self._measure = asyncio.create_task(self._measure_directory(keys, queue))
+
+    async def _measure_directory(self, keys, queue):
+        try:
+            await self._timings.measure(keys, queue.append)
+        except Exception:
+            if queue is self._latencies:
+                self._event("error", "Каталог FRN. Не удалось измерить задержку серверов.")
+        finally:
+            queue.append(None)
 
     def request_account(self, profile):
         self._post(self._account_start, wire.account_packet(profile))
@@ -122,7 +174,8 @@ class Controller:
             self._event("account", "Менеджер FRN принял запрос. Проверьте почту и папку «Спам».")
 
     def connect(self, password=""):
-        settings = deepcopy(self.settings)
+        # A session only needs the chosen connection, never the other saved accounts.
+        settings = Settings(**self.settings.connection())
         settings.validate(joining=True)
         clean(password, "Пароль", 256)
         if settings.dynamic and not (settings.email and password):
@@ -133,7 +186,6 @@ class Controller:
             if settings.input_device not in inputs or settings.output_device not in outputs:
                 raise ValueError("Устройство радиошлюза недоступно. Проверьте вход и выход.")
         self._active_encoding = settings.encoding
-        self._endpoint = (settings.host, settings.port)
         self._post(self._start, settings, password, 0)
 
     def disconnect(self):
@@ -189,8 +241,7 @@ class Controller:
 
     def switch_net(self, net):
         endpoint(self.settings.host, self.settings.port, net)
-        if self._endpoint == (self.settings.host, self.settings.port):
-            self.settings.net = net
+        # Only a successful session event changes the next network in the form.
         self._post(self._command, "switch", net)
 
     def ptt(self, pressed):

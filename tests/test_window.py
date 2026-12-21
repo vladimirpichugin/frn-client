@@ -94,6 +94,8 @@ def test_inline_password_does_not_follow_endpoint_or_auth_changes(ui):
 def test_paste_address_reuses_connection_form_without_connecting(ui, monkeypatch):
     p = ui.prefs
     p.add()
+    ui.controller.save.assert_called_once_with(update_audio=False)
+    ui.controller.save.reset_mock()
     p.fields["host"].set("previous.invalid")
     p.dynamic.set(True)
     p.fields["password"].set("test-only")
@@ -202,6 +204,21 @@ def test_directory_selects_without_connecting(ui, monkeypatch):
     directory.select()
     assert ui._form_endpoint() == ("second.invalid", "12345", "Сеть")
     ui.controller.connect.assert_not_called()
+
+
+def test_remember_auto_ping_without_saving_pending_form_changes(ui, monkeypatch):
+    monkeypatch.setattr("frnclient.directory.Directory.deiconify", lambda dialog: None)
+    ui.prefs.fields["email"].set("draft")
+    ui.prefs._directory()
+    ui.prefs.directory.auto_button.invoke()
+    assert ui.controller.settings.auto_ping
+    assert ui.controller.settings.email == ""
+    ui.prefs.directory.destroy()
+    ui.prefs._directory()
+    row = dict(host="test.invalid", port=10024, net="Test", count=0)
+    ui.on_event("directory", [row])
+    ui.controller.measure_directory.assert_called_once_with([row])
+    ui.prefs.directory.destroy()
 
 
 def test_failed_settings_write_does_not_retarget_connection(ui):
@@ -332,8 +349,10 @@ def test_press_from_initial_focus_and_chat_typing(ui):
     root.deiconify()
     join(ui)
     root.update()
-    root.focus_set()
+    # Tk does not deliver synthetic keystrokes to an unfocused Windows app.
+    root.focus_force()
     root.update()
+    assert root.focus_get() == root
     button = ui.air.ptt
     button.event_generate("<ButtonPress-1>", x=6, y=6)
     root.update()

@@ -1,4 +1,4 @@
-"""Client preferences. Passwords and temporary session tokens never enter this model."""
+"""Settings and named FRN registrations. Only DPAPI ciphertext may be persisted."""
 
 import ipaddress
 import json
@@ -7,8 +7,34 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 ENCODINGS = ("utf-8", "cp1251", "latin-1")
+PROFILE_FIELDS = (
+    "host",
+    "port",
+    "net",
+    "callsign",
+    "email",
+    "country",
+    "city",
+    "description",
+    "encoding",
+    "dynamic",
+    "reconnect",
+    "gateway",
+    "band",
+    "vox",
+    "threshold",
+    "input_device",
+    "output_device",
+    "input_volume",
+    "output_volume",
+)
+
+
+def favorite_key(row):
+    return row["host"].casefold(), row["port"], row["net"].casefold()
 
 
 def clean(value: str, title: str, limit: int = 128) -> str:
@@ -54,6 +80,31 @@ def parse_address(text: str, current_net: str) -> dict:
     return dict(host=host, port=port, net=net)
 
 
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    connection: dict
+    id: str = field(default_factory=lambda: uuid4().hex)
+    protected: str = field(default="", repr=False)
+
+    def validate(self):
+        if not clean(self.name, "Имя профиля", 48).strip() or self.name.strip() != self.name:
+            raise ValueError("Введите имя профиля без пробелов по краям.")
+        if not isinstance(self.id, str) or not re.fullmatch(r"[a-f0-9]{32}", self.id):
+            raise ValueError("Неверный идентификатор профиля.")
+        if not isinstance(self.connection, dict) or set(self.connection) != set(PROFILE_FIELDS):
+            raise ValueError("Неверные поля профиля.")
+        if not isinstance(self.protected, str) or len(self.protected) > 16384:
+            raise ValueError("Неверные данные сохранённого пароля.")
+        Settings(**self.connection).validate()
+
+    def scope(self):
+        return dict(
+            profile_id=self.id,
+            **{key: self.connection[key] for key in ("host", "port", "email", "dynamic")},
+        )
+
+
 @dataclass
 class Settings:
     host: str = "127.0.0.1"
@@ -76,11 +127,17 @@ class Settings:
     vox: bool = False
     threshold: int = 15
     favorites: list[dict] = field(default_factory=list)
+    auto_ping: bool = False
+    profiles: list[Profile] = field(default_factory=list, repr=False)
+    active_profile: str = ""
+
+    def connection(self):
+        return {key: getattr(self, key) for key in PROFILE_FIELDS}
 
     def validate(self, *, joining=False) -> None:
         endpoint(self.host, self.port, self.net)
         clean(self.callsign, "Позывной", 80)
-        clean(self.email, "Почта", 254)
+        clean(self.email, "Логин или почта", 254)
         clean(self.country, "Страна", 64)
         clean(self.city, "Город", 80)
         clean(self.description, "Описание", 160)
@@ -89,7 +146,10 @@ class Settings:
             raise ValueError("Укажите позывной или имя.")
         if self.encoding not in ENCODINGS:
             raise ValueError("Неизвестная кодировка.")
-        if any(type(x) is not bool for x in (self.dynamic, self.vox, self.reconnect, self.gateway)):
+        if any(
+            type(x) is not bool
+            for x in (self.dynamic, self.vox, self.reconnect, self.gateway, self.auto_ping)
+        ):
             raise ValueError("Неверное значение переключателя.")
         if any(
             not isinstance(x, str) or len(x) > 1024 for x in (self.input_device, self.output_device)
@@ -114,6 +174,20 @@ class Settings:
             if not isinstance(item, dict) or set(item) != {"host", "port", "net"}:
                 raise ValueError("Неверная запись в избранном.")
             endpoint(**item)
+        if not isinstance(self.profiles, list) or len(self.profiles) > 100:
+            raise ValueError("Можно сохранить до 100 профилей.")
+        names, ids = set(), set()
+        for profile in self.profiles:
+            if not isinstance(profile, Profile):
+                raise ValueError("Неверный профиль.")
+            profile.validate()
+            name = profile.name.casefold()
+            if name in names or profile.id in ids:
+                raise ValueError("Профиль с таким именем уже существует.")
+            names.add(name)
+            ids.add(profile.id)
+        if not isinstance(self.active_profile, str) or self.active_profile not in (ids or {""}):
+            raise ValueError("Не найден выбранный профиль.")
 
     @classmethod
     def load(cls, path: Path):
@@ -125,8 +199,20 @@ class Settings:
         if not isinstance(data, dict):
             raise ValueError("Настройки должны быть объектом JSON.")
         values = {f.name: data[f.name] for f in fields(cls) if f.name in data}
+        if "profiles" in values:
+            raw_profiles = values["profiles"]
+            if not isinstance(raw_profiles, list) or any(
+                not isinstance(item, dict) or set(item) != {"name", "id", "connection", "protected"}
+                for item in raw_profiles
+            ):
+                raise ValueError("Неверный список профилей.")
+            values["profiles"] = [Profile(**item) for item in raw_profiles]
         result = cls(**values)
         result.validate()
+        if result.profiles:
+            active = next(p for p in result.profiles if p.id == result.active_profile)
+            for key, value in active.connection.items():
+                setattr(result, key, value)
         return result
 
     def save(self, path: Path) -> None:

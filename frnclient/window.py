@@ -12,7 +12,7 @@ from . import __version__
 from .air import Air
 from .controls import Preferences
 from .dpi import available_size, layout_metrics, window_dimensions, window_dpi
-from .settings import format_address
+from .settings import PROFILE_FIELDS, format_address
 from .style import ACCENT, BOLD, FONT, INK, LOG, NAVY, card, configure, icon_image
 
 _APP = "FRN Client"
@@ -64,6 +64,7 @@ class Window:
         self._scale(minimum, size)
         self.navigate("Эфир" if controller.settings.callsign else "Подключение")
         self.on_event("state", "disconnected")
+        self.prefs.profiles.restore_password()
         self._log(f"Запущен {_APP} {__version__}.")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self._timer = root.after(50, self._tick)
@@ -75,6 +76,7 @@ class Window:
         self.mark = ImageTk.PhotoImage(icon_image(round(40 * self.scale)), master=self.root)
         self.brand.configure(image=self.mark)
         self.air.set_scale(self.scale)
+        self.prefs.set_scale(self.scale)
         for setter, key, values in self.metrics:
             scaled = tuple(round(v * self.scale) for v in values)
             setter(**{key: scaled if len(scaled) > 1 else scaled[0]})
@@ -108,6 +110,14 @@ class Window:
             item.grid(row=i, column=0, sticky="ew", pady=(0, 5))
             self.nav[name] = item
         rail.rowconfigure(5, weight=1)
+        profile = ttk.Frame(rail, style="Rail.TFrame")
+        profile.grid(row=5, column=0, sticky="sew", padx=10, pady=(0, 20))
+        ttk.Label(profile, text="Профиль", style="Version.TLabel").pack(anchor="w")
+        self.profile_label = ttk.Label(
+            profile, background=NAVY, foreground="white", wraplength=160, font=BOLD, cursor="hand2"
+        )
+        self.profile_label.pack(anchor="w", pady=(4, 0))
+        self.profile_label.bind("<Button-1>", lambda e: self.navigate("Подключение"))
         self.about = ttk.Menubutton(
             rail, text="О программе", direction="above", style="About.TMenubutton"
         )
@@ -220,6 +230,7 @@ class Window:
 
     def navigate(self, name):
         self.air.release()
+        self.prefs.hide_password()
         self.current = name
         self.title.configure(text=name)
         self.notice.place_forget()
@@ -236,6 +247,8 @@ class Window:
         if name == "Звук":
             self.prefs.refresh_devices()
         if name == "Эфир":
+            if self.state == "disconnected":
+                self._preview_connection()
             self.root.focus_set()
 
     def request(self, action, *args):
@@ -247,8 +260,31 @@ class Window:
         return True
 
     def _apply(self, joining=False):
-        settings = self.controller.settings
+        self.prefs.hide_password()
         values = self.prefs.values()
+        bar = self.prefs.profiles
+        item = bar.snapshot(values)
+        if bar.current.protected and (
+            bar.current.scope() != item.scope()
+            or (self.prefs.password_reset and not item.protected)
+        ):
+            if not messagebox.askyesno(
+                "Изменить профиль?",
+                f"Вы изменяли данные входа. Прежний пароль профиля «{item.name}» "
+                "будет удалён.\n\nЧтобы сохранить обе регистрации, отмените действие "
+                "и нажмите «Сохранить как…». Для отмены правок выберите «Ещё» → "
+                "«Вернуть сохранённые данные…».\n\nЗаменить данные профиля?",
+                parent=self.root,
+                default="no",
+                icon="warning",
+            ):
+                raise ValueError("Профиль не изменён.")
+        items = bar.updated(item)
+        self._commit(dict(values, profiles=items, active_profile=item.id), joining)
+        bar.saved(items, item)
+
+    def _commit(self, values, joining=False):
+        settings = self.controller.settings
         updated = replace(settings, **values)
         if self.state != "disconnected":
             locked = (
@@ -256,7 +292,7 @@ class Window:
                 if settings.gateway
                 else ("gateway",)
             )
-            if any(getattr(settings, key) != values[key] for key in locked):
+            if any(getattr(settings, key) != getattr(updated, key) for key in locked):
                 raise ValueError(
                     "Для изменения режима радиошлюза и его настроек сначала отключитесь от сервера."
                 )
@@ -264,12 +300,15 @@ class Window:
         previous = {key: getattr(settings, key) for key in values}
         for key, value in values.items():
             setattr(settings, key, value)
+        connection_changed = bool(values.keys() & PROFILE_FIELDS)
         try:
-            self.controller.save()
+            self.controller.save(update_audio=connection_changed)
         except Exception:
             for key, value in previous.items():
                 setattr(settings, key, value)
             raise
+        if not connection_changed:
+            return
         self.air._caption()
         if self.state == "disconnected":
             self.air.server.configure(text=self.air.endpoint())
@@ -341,6 +380,11 @@ class Window:
     def _form_endpoint(self):
         return tuple(self.prefs.fields[k].get().strip() for k in ("host", "port", "net"))
 
+    def _preview_connection(self):
+        host, port, net = self._form_endpoint()
+        self.air.server.configure(text=format_address(host, port))
+        self.air.net.set(net)
+
     def _disconnect(self):
         self.air.release()
         self.request(self.controller.disconnect)
@@ -354,16 +398,19 @@ class Window:
             self.air.set_state(data)
             self.prefs.refresh_account()
             if offline:
-                self.air.server.configure(text=self.air.endpoint())
+                self._preview_connection()
         elif event == "account":
             if self.state == "disconnected":
                 messagebox.showinfo("Запрос пароля FRN", data, parent=self.root)
             else:
                 self._show(data)
-        elif event == "directory":
+        elif event in ("directory", "latency"):
             directory = self.prefs.directory
             if directory and directory.winfo_exists():
-                directory.populate(data)
+                if event == "directory":
+                    directory.populate(data)
+                else:
+                    directory.latency(data)
         elif event in ("error", "log"):
             password = self.prefs.fields["password"].get()
             text = data.replace(password, "***") if password else data
@@ -371,8 +418,12 @@ class Window:
             if event == "error":
                 self._show(text, True)
                 directory = self.prefs.directory
-                if directory and directory.winfo_exists():
-                    directory.info.configure(text=text)
+                if (
+                    directory
+                    and directory.winfo_exists()
+                    and data.startswith(("Каталог FRN.", "Не удалось измерить задержку"))
+                ):
+                    directory.error(text)
         else:
             if event == "session":
                 if self._form_endpoint() == self._active:
@@ -399,6 +450,7 @@ class Window:
                 self.root.after_cancel(timer)
         try:
             self.air.release()
+            self.prefs.hide_password()
             self.prefs.fields["password"].set("")
             self.controller.close()
         finally:

@@ -4,8 +4,12 @@ import tkinter as tk
 from ipaddress import ip_address
 from tkinter import ttk
 
-from .settings import endpoint, format_address, parse_address
-from .style import ACCENT, BACKGROUND, MUTED, card
+from PIL import ImageTk
+
+from .directory import Directory
+from .profiles import ProfileBar
+from .settings import endpoint, favorite_key, format_address, parse_address
+from .style import ACCENT, card, eye_image
 
 _ENCODINGS = {"utf-8": "UTF-8", "cp1251": "Windows-1251", "latin-1": "Latin-1"}
 
@@ -19,94 +23,6 @@ def combo(parent, **kwargs):
 
 def _server(item):
     return f"{format_address(item['host'], item['port'])}  /  {item['net']}"
-
-
-class Directory(tk.Toplevel):
-    def __init__(self, parent, scale, choose):
-        super().__init__(parent)
-        self.withdraw()
-        self.title("Каталог серверов FRN")
-        self.configure(background=BACKGROUND)
-        self.transient(parent.winfo_toplevel())
-        self.choose = choose
-        self.rows = []
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-
-        def px(n):
-            return round(n * scale)
-
-        self.geometry(f"{px(650)}x{px(460)}")
-        self.minsize(px(490), px(300))
-        self.search = tk.StringVar(self)
-        filters = ttk.Frame(self)
-        filters.grid(row=0, column=0, sticky="ew", padx=px(16), pady=px(12))
-        ttk.Label(filters, text="Поиск", background=BACKGROUND).pack(side="left", padx=(0, px(10)))
-        entry = ttk.Entry(filters, textvariable=self.search)
-        entry.pack(side="left", fill="x", expand=True)
-        self.search.trace_add("write", self.refresh)
-
-        panel = ttk.Frame(self)
-        panel.grid(row=1, column=0, sticky="nsew", padx=px(16))
-        self.tree = ttk.Treeview(
-            panel, columns=("host", "port", "net", "count"), show="headings", selectmode="browse"
-        )
-        for key, name, width in (
-            ("host", "Сервер", 205),
-            ("port", "Порт", 70),
-            ("net", "Сеть", 150),
-            ("count", "Участники", 96),
-        ):
-            self.tree.heading(key, text=name, anchor="w")
-            self.tree.column(key, width=px(width), stretch=key in ("host", "net"))
-        scroll = ttk.Scrollbar(panel, command=self.tree.yview)
-        scroll.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(fill="both", expand=True)
-        self.tree.bind("<Double-1>", self._double)
-        self.tree.bind("<Return>", self.select)
-        self.bind("<Escape>", lambda e: self.destroy())
-        bar = ttk.Frame(self)
-        bar.grid(row=2, column=0, sticky="ew", padx=px(16), pady=px(12))
-        self.info = ttk.Label(
-            bar, text="Загрузка каталога…", background=BACKGROUND, foreground=MUTED, width=1
-        )
-        self.info.pack(side="left", fill="x", expand=True)
-        select = ttk.Button(bar, text="Выбрать", command=self.select, style="Primary.TButton")
-        select.pack(side="right")
-        select.state(["disabled"])
-        self.tree.bind(
-            "<<TreeviewSelect>>",
-            lambda e: select.state(["!disabled" if self.tree.selection() else "disabled"]),
-        )
-        self.deiconify()
-        self.grab_set()
-        entry.focus_set()
-
-    def populate(self, rows):
-        self.rows = rows
-        self.refresh()
-
-    def refresh(self, *_):
-        self.tree.delete(*self.tree.get_children())
-        query = self.search.get().strip().casefold()
-        for i, row in enumerate(self.rows):
-            if query not in _server(row).casefold():
-                continue
-            self.tree.insert(
-                "", "end", iid=str(i), values=(row["host"], row["port"], row["net"], row["count"])
-            )
-        self.info.configure(text=f"Найдено сетей: {len(self.tree.get_children())}")
-
-    def _double(self, event):
-        if self.tree.identify_row(event.y):
-            self.select()
-
-    def select(self, event=None):
-        selection = self.tree.selection()
-        if selection:
-            self.choose(self.rows[int(selection[0])])
-            self.destroy()
 
 
 class Preferences:
@@ -127,6 +43,10 @@ class Preferences:
             )
         }
         self.fields["password"] = tk.StringVar(parent)
+        self.remember = tk.BooleanVar(parent)
+        self.password_reset = False
+        self.password_changed = False
+        self._mask_job = None
         self.reconnect = tk.BooleanVar(parent, settings.reconnect)
         self.manual = tk.BooleanVar(parent, False)
         self.dynamic = tk.BooleanVar(parent, settings.dynamic)
@@ -140,11 +60,17 @@ class Preferences:
         self.directory = None
         self.connection = self._connection(parent)
         self.sound = self._sound(parent)
-        self._refresh_favorites()
+        self._sync_favorite()
         self._check_manager()
+        self.fields["password"].trace_add("write", self._password_edited)
+        self.fields["email"].trace_add("write", lambda *_: self.clear_password())
+        ui.root.bind("<FocusOut>", self._focus_out, add="+")
+        ui.root.bind("<Escape>", lambda e: self.hide_password(), add="+")
         self.dynamic.trace_add("write", self._manager_changed)
         for key in ("host", "port"):
             self.fields[key].trace_add("write", self._endpoint_changed)
+        for key in ("host", "port", "net"):
+            self.fields[key].trace_add("write", lambda *_: self._sync_favorite())
         self._set_devices(([], []), (settings.input_device, settings.output_device))
 
     def _field_row(self, parent, row, fields):
@@ -154,17 +80,84 @@ class Preferences:
             line.columnconfigure(i, weight=weight, uniform="field")
             gap = (0, 12) if i < len(fields) - 1 else 0
             ttk.Label(line, text=label).grid(row=0, column=i, sticky="w", padx=gap, pady=(0, 4))
-            entry = ttk.Entry(line, textvariable=self.fields[name], width=1)
+            parent_field = line
+            if name == "password":
+                parent_field = ttk.Frame(line, style="Plain.TFrame")
+                parent_field.grid(row=1, column=i, sticky="ew", padx=gap)
+                parent_field.columnconfigure(0, weight=1)
+            entry = ttk.Entry(parent_field, textvariable=self.fields[name], width=1)
+            if name == "callsign":
+                self.callsign_entry = entry
             if name == "password":
                 entry.configure(show="●", exportselection=False)
                 for sequence in ("<<Copy>>", "<<Cut>>"):
                     entry.bind(sequence, lambda event: "break")
+                self.password_entry = entry
+                entry.grid(row=0, column=0, sticky="ew")
+                self.eye = ttk.Button(
+                    parent_field, style="Eye.TButton", command=self.toggle_password
+                )
+                self.eye.grid(row=0, column=1, padx=(4, 0))
+                continue
             entry.grid(row=1, column=i, sticky="ew", padx=gap)
+
+    def set_scale(self, factor):
+        self._eyes = [
+            ImageTk.PhotoImage(eye_image(round(22 * factor), state), master=self.eye)
+            for state in (False, True)
+        ]
+        self.hide_password()
+
+    def _password_edited(self, *_):
+        self.password_changed = True
+        if not self.fields["password"].get():
+            self.hide_password()
+
+    def _focus_out(self, event):
+        if event.widget is self.ui.root:
+            self.hide_password()
+        elif event.widget in (self.eye, self.password_entry):
+            # A click moving focus between the input and its eye is part of editing.
+            self.ui.root.after_idle(self._mask_if_outside)
+
+    def _mask_if_outside(self):
+        if not self.ui.closed and str(self.eye.tk.call("focus")) not in (
+            str(self.eye),
+            str(self.password_entry),
+        ):
+            self.hide_password()
+
+    def toggle_password(self):
+        if self._mask_job is not None:
+            self.hide_password()
+        else:
+            self.password_entry.configure(show="")
+            self.eye.configure(image=self._eyes[1], text="Скрыть пароль")
+            self._mask_job = self.ui.root.after(15000, self.hide_password)
+        self.password_entry.focus_set()
+
+    def hide_password(self):
+        if self._mask_job is not None:
+            self.ui.root.after_cancel(self._mask_job)
+            self._mask_job = None
+        self.password_entry.configure(show="●")
+        self.eye.configure(image=self._eyes[0], text="Показать пароль")
+
+    def clear_password(self):
+        self.hide_password()
+        self.password_reset = True
+        self.remember.set(False)
+        self.fields["password"].set("")
+
+    def _remember_clicked(self):
+        # An explicit opt-out differs from clearing the field during an edit.
+        self.password_reset = False
 
     def _connection(self, parent):
         page = ttk.Frame(parent)
         page.columnconfigure(0, weight=1)
-        server = card(page, row=0)
+        self.profiles = ProfileBar(page, self)
+        server = card(page, row=1, pady=(10, 0))
         server.columnconfigure(0, weight=1)
         heading = ttk.Frame(server, style="Plain.TFrame")
         heading.grid(row=0, column=0, sticky="ew")
@@ -203,7 +196,7 @@ class Preferences:
         self.encoding.pack(side="right")
         ttk.Label(options, text="Кодировка").pack(side="right", padx=(0, 10))
 
-        account = card(page, row=1, pady=(12, 0))
+        account = card(page, row=2, pady=(10, 0))
         account.columnconfigure(0, weight=1)
         title = ttk.Frame(account, style="Plain.TFrame")
         title.grid(row=0, column=0, sticky="ew")
@@ -219,8 +212,8 @@ class Preferences:
             1,
             (
                 ("callsign", "Позывной или имя", 3),
-                ("email", "Электронная почта", 4),
-                ("password", "Пароль", 3),
+                ("email", "Логин или почта", 4),
+                ("password", "Пароль", 4),
             ),
         )
         self._field_row(
@@ -231,7 +224,14 @@ class Preferences:
         self.manager = ttk.Checkbutton(
             account, text="Динамический пароль FRN", variable=self.dynamic
         )
-        self.manager.grid(row=3, column=0, sticky="w", pady=(14, 0))
+        self.manager.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        self.remember_button = ttk.Checkbutton(
+            account,
+            text="Запомнить пароль в Windows",
+            variable=self.remember,
+            command=self._remember_clicked,
+        )
+        self.remember_button.grid(row=3, column=0, sticky="e", pady=(10, 0))
         self.explanation = ttk.Label(account, style="Hint.TLabel", wraplength=620)
         self.explanation.grid(row=4, column=0, sticky="w", pady=(6, 0))
         return page
@@ -247,9 +247,9 @@ class Preferences:
             self.dynamic.set(False)
         self.refresh_account()
         self.explanation.configure(
-            text="Пароль получит менеджер sysman.freeradionetwork.eu без шифрования. На диске пароль не сохраняется."
+            text="Пароль получит sysman.freeradionetwork.eu без шифрования."
             if self.dynamic.get()
-            else "Пароль передаётся серверу без шифрования и не сохраняется на диске."
+            else "Пароль передаётся серверу без шифрования."
         )
 
     def refresh_account(self):
@@ -258,29 +258,46 @@ class Preferences:
             and self.dynamic.get()
             and self.manager.instate(["!disabled"])
         )
+        self.profiles.set_enabled(self.ui.state == "disconnected")
         self.request_password.state(["!disabled" if enabled else "disabled"])
 
     def _manager_changed(self, *_):
         # The next password would go to a different service.
-        self.fields["password"].set("")
+        self.clear_password()
         self._check_manager()
 
     def _endpoint_changed(self, *_):
-        self.fields["password"].set("")
-        self.dynamic.set(False)
-        self._check_manager()
+        if self.dynamic.get():
+            self.dynamic.set(False)
+        else:
+            self.clear_password()
+            self._check_manager()
 
     def _directory(self):
         if self.directory and self.directory.winfo_exists():
             self.directory.lift()
             return
-        self.directory = Directory(self.connection, self.ui.scale, self.choose)
-        self.ui.request(self.ui.controller.directory)
+        self.hide_password()
+        controller = self.ui.controller
+        self.directory = Directory(
+            self.connection,
+            self.ui.scale,
+            self.choose,
+            favorites=self.favorites,
+            toggle_favorite=self.toggle_favorite,
+            reload_directory=controller.directory,
+            measure=controller.measure_directory,
+            cancel_measure=controller.cancel_measure,
+            auto_ping=controller.settings.auto_ping,
+            save_auto_ping=lambda enabled: self.ui._commit({"auto_ping": enabled}),
+        )
+        self.ui.request(controller.directory)
 
     def choose(self, item):
         for key in ("host", "port", "net"):
             if self.fields[key].get() != str(item[key]):
                 self.fields[key].set(item[key])
+        self._sync_favorite()
 
     def _paste_address(self):
         try:
@@ -289,7 +306,6 @@ class Preferences:
             raise ValueError("Скопируйте адрес сервера в буфер обмена.") from None
         item = parse_address(text, self.fields["net"].get())
         self.choose(item)
-        self._refresh_favorites(self.favorites.index(item) if item in self.favorites else -1)
         self.ui._show("Адрес вставлен")
 
     def _refresh_favorites(self, index=-1):
@@ -301,11 +317,22 @@ class Preferences:
         self.remove.state(["disabled" if index < 0 else "!disabled"])
         self.favorite.state(["!disabled" if self.favorites else "disabled"])
 
+    def _sync_favorite(self):
+        try:
+            item = self._form_favorite()
+        except ValueError:
+            self._refresh_favorites()
+        else:
+            index = next(
+                (i for i, f in enumerate(self.favorites) if favorite_key(f) == favorite_key(item)),
+                -1,
+            )
+            self._refresh_favorites(index)
+
     def _pick(self, event):
         index = self.favorite.current()
         if index >= 0:
             self.choose(self.favorites[index])
-            self.remove.state(["!disabled"])
 
     def _port(self):
         port = self.fields["port"].get().strip()
@@ -313,24 +340,41 @@ class Preferences:
             raise ValueError("Укажите порт от 1 до 65535.")
         return int(port)
 
-    def add(self):
+    def _form_favorite(self):
         item = {
             "host": self.fields["host"].get().strip(),
             "port": self._port(),
             "net": self.fields["net"].get().strip(),
         }
         endpoint(**item)
-        if len(self.favorites) >= 200 and item not in self.favorites:
-            raise ValueError("В избранном можно сохранить до 200 сетей.")
-        if item not in self.favorites:
-            self.favorites.append(item)
-        self._refresh_favorites(self.favorites.index(item))
+        return item
+
+    def toggle_favorite(self, row):
+        item = {k: row[k] for k in ("host", "port", "net")}
+        endpoint(**item)
+        new = [f for f in self.favorites if favorite_key(f) != favorite_key(item)]
+        if len(new) == len(self.favorites):
+            if len(new) >= 200:
+                raise ValueError("В избранном можно сохранить до 200 сетей.")
+            new.append(item)
+        self.ui._commit({"favorites": new})
+        self.favorites = new
+        self._sync_favorite()
+        return new
+
+    def add(self):
+        item = self._form_favorite()
+        if any(favorite_key(f) == favorite_key(item) for f in self.favorites):
+            self._sync_favorite()
+            self.ui._show("Сеть уже в избранном")
+            return
+        self.toggle_favorite(item)
+        self.ui._show("Сеть добавлена в избранное")
 
     def _remove(self):
         index = self.favorite.current()
-        if index >= 0:
-            self.favorites.pop(index)
-            self._refresh_favorites()
+        if index >= 0 and self.ui.request(self.toggle_favorite, self.favorites[index]):
+            self.ui._show("Сеть удалена из избранного")
 
     def _sound(self, parent):
         page = ttk.Frame(parent)
@@ -426,6 +470,7 @@ class Preferences:
         self.volumes[key] = scale
 
     def _set_devices(self, lists, selected):
+        self.available = lists
         for key, available, current in zip(self.devices, lists, selected, strict=True):
             ids = ["", *available]
             labels = ["По умолчанию в Windows", *available]
@@ -446,6 +491,21 @@ class Preferences:
             self._set_devices(devices, [self._device_id(key) for key in self.devices])
 
         self.ui.request(scan)
+
+    def load_connection(self, data):
+        for key, var in self.fields.items():
+            if key != "password":
+                var.set(data[key])
+        self.reconnect.set(data["reconnect"])
+        self.dynamic.set(data["dynamic"])
+        self.encoding.set(_ENCODINGS[data["encoding"]])
+        self.gateway.set(data["gateway"])
+        self.vox.set(data["vox"])
+        self.band.set(data["band"])
+        for key, scale in self.volumes.items():
+            scale.set(data[key])
+        self._set_devices(self.available, (data["input_device"], data["output_device"]))
+        self._sync_favorite()
 
     def values(self):
         result = {k: v.get().strip() for k, v in self.fields.items() if k != "password"}

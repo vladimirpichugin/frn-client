@@ -3,9 +3,11 @@
 import asyncio
 import html
 import re
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from .catalog import UNKNOWN, country_label, country_name
 from .settings import Settings, clean, endpoint
 
 SYSMAN = ("sysman.freeradionetwork.eu", 10025)
@@ -238,6 +240,8 @@ async def directory(encoding: str) -> list[dict]:
             host, _, number = address.rpartition(" - Port: ")
             host, number = host.strip(), number.strip()
             port = int(number) if number.isdecimal() and len(number) <= 5 else 0
+            start = len(results)
+            countries = Counter()
             for _ in range(await count(reader)):
                 net = await line(reader, encoding)
                 users = await count(reader)
@@ -245,10 +249,18 @@ async def directory(encoding: str) -> list[dict]:
                 if total > 50000:
                     raise ProtocolError("Слишком большой каталог FRN.")
                 for _ in range(users):
-                    await line(reader, encoding)
+                    country = country_label(tag(await line(reader, encoding), "NN"))
+                    if country:
+                        countries[country] += 1
                 try:
                     endpoint(host, port, net)
                 except ValueError:
                     continue
                 results.append(dict(host=host, port=port, net=net, count=users))
+            # Participant countries are a hint for the whole server, never a physical location.
+            if countries and len(results) > start and country_name(results[start]) == UNKNOWN:
+                country, votes = countries.most_common(1)[0]
+                if votes * 2 > countries.total():
+                    for row in results[start:]:
+                        row.update(country=country, country_source="participants")
     return results

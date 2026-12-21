@@ -4,7 +4,7 @@
 
 FRN Client connects a Windows PC to Free Radio Network (FRN). Listen to a network, see which station is speaking, talk using push-to-talk (PTT) or voice activation (VOX), and send public or private messages. The interface is in Russian. This guide pairs the on-screen labels with their English meanings.
 
-[Quick start](#quick-start) · [Connections](#connections) · [On the air](#on-the-air) · [Audio and radio gateway](#audio-and-radio-gateway) · [Accounts and privacy](#accounts-and-privacy) · [Troubleshooting](#troubleshooting) · [Tests and builds](#tests-and-builds)
+[Quick start](#quick-start) · [Connections](#connections) · [Profiles](#profiles) · [Server directory](#server-directory) · [On the air](#on-the-air) · [Audio and radio gateway](#audio-and-radio-gateway) · [Accounts and privacy](#accounts-and-privacy) · [Troubleshooting](#troubleshooting) · [Tests and builds](#tests-and-builds)
 
 ## Quick start
 
@@ -12,7 +12,7 @@ You can hear your own voice on the `Echo` network with a microphone, headphones 
 
 1. Start `FRNServerManager.exe` and click **Запустить** (Start). Select the **Echo** row and click **Копировать адрес** (Copy address). For server installation and setup, see the [FRN Server guide](https://github.com/vladimirpichugin/frn-server/blob/master/README.en.md).
 2. Open `FRNClient.exe` or [run the client from source](#run-from-source). Go to **Подключение** (Connection) and click **Вставить адрес** (Paste address). If you are using the console server with its default settings, enter `127.0.0.1` under **Адрес** (Address), `10024` under **Порт** (Port) and `Echo` under **Начальная сеть** (Initial network).
-3. Enter a call sign or name in **Позывной или имя**. Leave the email and password fields blank for local guest access.
+3. Enter a call sign or name in **Позывной или имя**. Leave **Логин или почта** (Login or email) and **Пароль** (Password) blank for local guest access.
 4. Open **Звук** (Audio) and select your microphone and headphones. Leave VOX and the radio gateway off for this test.
 5. Click **Подключиться** (Connect). On **Эфир** (On the air), hold **Говорить (PTT)** (Talk), say a few words and release the button. The TX meter should move while you speak. When the server plays your voice back to you, the RX meter should move.
 
@@ -27,7 +27,7 @@ uv run --frozen python client.py
 
 ## Connections
 
-![Connection page with the local Echo network, port 10024 and the Paste address button above the server fields](docs/screenshots/connection.png)
+![Connection profile with the selected network, password visibility button and optional Windows password storage](docs/screenshots/connection.png)
 
 **Вставить адрес** (Paste address) fills in the connection form. Review the fields before clicking **Подключиться** (Connect).
 
@@ -37,15 +37,37 @@ uv run --frozen python client.py
 | `[::1]:10024 / Test` | `::1` | 10024 | Test |
 | `radio.example.org:10025` | `radio.example.org` | 10025 | Your current selection |
 
-To keep a network in **Избранное** (Favorites), click **Добавить** (Add), then **Сохранить** (Save). Each favorite stores the address, port and network name. Changing the address, port or sign-in method clears the password field.
-
 In PC mode, **Восстанавливать соединение** (Reconnect automatically) retries a dropped connection at increasing intervals, from 1 second up to 30 seconds. An authentication rejection stops retries.
 
 For Cyrillic text, select UTF-8 under **Кодировка** (Encoding) on the client and configure the server to match. Some older software requires Windows-1251 or Latin-1. Changes to the address, name and encoding take effect on the next connection.
 
+### Profiles
+
+Create separate profiles for home and club use, even if both registrations use the same server. When you upgrade, **Основной** (Main) starts with your existing settings.
+
+1. Open **Подключение** and click **Новый…** (New). Name the profile. It starts on the same server and network with empty account fields, VOX off and radio gateway mode off.
+2. Select the destination and sign-in method. Enter your call sign, login or email and password. Click the eye to reveal the password for 15 seconds. Click again or press `Esc` to hide it sooner.
+3. Optionally select **Запомнить пароль в Windows** (Remember password in Windows). Click **Сохранить** (Save) or **Подключиться** (Connect). Each profile also keeps your country, city, description, encoding and audio settings.
+4. Disconnect to switch profiles using the **Профиль** list. The client remembers the last selection on restart. Click the name in the sidebar to return to the connection settings.
+
+**Сохранить как…** (Save as) copies the current form into a separate profile. This is useful when only the server and login differ. Use **Ещё** (More) to rename a profile, revert unsaved edits or delete the local profile. Deleting a profile leaves the server registration intact.
+
+Changing the address, port, login or sign-in method clears the password field. To undo an edit, choose **Ещё → Вернуть сохранённые данные…** (More → Restore saved settings). To forget a saved password, clear the checkbox and click **Сохранить**.
+
+### Server directory
+
+Open **Подключение → Каталог серверов** (Connection → Server directory) to fetch networks from `sysman.freeradionetwork.eu:10025`. The screenshot uses sample data.
+
+![FRN server directory with country groups, TCP connection times in milliseconds and starred networks](docs/screenshots/directory.png)
+
+- Click **☆ / ★** or press Space on a row to toggle a favorite. Changes take effect immediately. To add a private network, click **Добавить** (Add) next to **Избранное** (Favorites). Profiles share the list, which stores only the address, port and network. **Только избранное** (Favorites only) includes saved networks missing from the current directory.
+- Click **Измерить пинг** (Measure ping) to time TCP connections to public servers matching your filters. The client sends no login data. Networks on the same host and port share one result. The client reuses measurements for 30 seconds. Enable **Пинг TCP при открытии** (TCP ping on open) once to repeat this automatically whenever you open or refresh the directory.
+- **Россия** (Russia) appears first. Once measurements finish, each country lists the quickest servers first. Other countries follow in order of their best time. The [FRN directory](https://freeradionetwork.eu/frnprotocol.htm) omits physical server locations. The client estimates the country from the domain suffix or a majority of recognized participant countries. Unknown locations appear last.
+- Press `Ctrl+F` to search by country, address, port or network. Press `F5` to refresh. Double-click a network or press Enter to fill in the form. Review the destination and sign-in method before connecting.
+
 ## On the air
 
-![On the air page showing three participants in Test, the active speaker highlighted, the RX and TX meters, PTT and public chat](docs/screenshots/air.png)
+![On the air page showing three participants on the Moscow network, the active speaker highlighted, the RX and TX meters, PTT and public chat](docs/screenshots/air.png)
 
 For a two-way conversation, select `Test` under **Сеть** (Network) at the top of the page. Connect a second participant to the same network under a different name. To connect from another computer, first configure accounts and the listening address as described in the [FRN Server guide](https://github.com/vladimirpichugin/frn-server/blob/master/README.en.md).
 
@@ -83,15 +105,13 @@ This version lacks serial-port PTT, CAT and squelch-line control.
 
 ## Accounts and privacy
 
-**Standalone server.** Use direct sign-in with **Динамический пароль FRN** (Dynamic FRN password) off. If the administrator has set up accounts, enter the assigned login in **Электронная почта** (Email) and the server password in **Пароль** (Password). The standalone FRN Server manages its own accounts.
-
-**Public directory.** **Каталог серверов** (Server directory) retrieves the network list from `sysman.freeradionetwork.eu:10025`. Search by network name, address or port. Selecting an entry fills in the connection form. Verify the destination and sign-in method before connecting.
+**Standalone server.** Use direct sign-in with **Динамический пароль FRN** (Dynamic FRN password) off. If the administrator has set up accounts, enter the assigned login in **Логин или почта** (Login or email) and the server password in **Пароль** (Password). The standalone FRN Server manages its own accounts.
 
 **Public account.** Enable **Динамический пароль FRN**. The System Manager receives your email address and primary password. The selected server receives a temporary password. If the request fails, sign-in stops. To request a password by email, select an external server while disconnected, enable the dynamic password option and click **Запросить пароль FRN…** (Request FRN password). Review your profile details before confirming the request.
 
 FRN carries credentials, voice and chat over unencrypted TCP. Use a separate password and a trusted connection such as a VPN for private networks.
 
-The client saves your settings, including email and favorites, in `%LOCALAPPDATA%\FRNClient\settings.json`. It keeps passwords, temporary credentials, chat history and voice recordings off disk.
+The client saves profiles, logins and favorites in `%LOCALAPPDATA%\FRNClient\settings.json`. Password storage is off by default. If enabled, Windows DPAPI encrypts each saved password for the current Windows user with a binding to the profile and sign-in details. You may need to enter the password again on another PC. Temporary FRN passwords, chat history and voice recordings stay off disk.
 
 ## Troubleshooting
 
